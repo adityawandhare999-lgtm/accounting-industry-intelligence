@@ -27,6 +27,10 @@ def test_supabase_sql_migration_defines_all_required_tables_and_rls():
         assert f"CREATE TABLE IF NOT EXISTS public.{tbl}" in sql
         assert f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY" in sql
 
+    lockdown_sql = (Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "002_lockdown_auth_rls.sql").read_text(encoding="utf-8")
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon" in lockdown_sql
+    assert "TO authenticated" in lockdown_sql
+
 
 def test_competitors_and_sources_seeded(test_ctx):
     repo = test_ctx["repo"]

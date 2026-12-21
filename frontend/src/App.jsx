@@ -9,8 +9,10 @@ import {
   FileText,
   Settings,
   Cloud,
+  LogOut,
 } from 'lucide-react';
-import { api, IS_SUPABASE_DIRECT } from './api/client';
+import { api, authClient, IS_SUPABASE_DIRECT } from './api/client';
+import LoginScreen from './components/LoginScreen';
 import OverviewPage from './pages/OverviewPage';
 import NewsPage from './pages/NewsPage';
 import CompetitorsPage from './pages/CompetitorsPage';
@@ -33,10 +35,33 @@ const NAV = [
 
 export default function App() {
   const [tab, setTab] = useState('overview');
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(!IS_SUPABASE_DIRECT);
   const [overview, setOverview] = useState(null);
   const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
+    if (!IS_SUPABASE_DIRECT) return;
+    let mounted = true;
+    authClient.getSession().then((s) => {
+      if (mounted) {
+        setSession(s);
+        setAuthReady(true);
+      }
+    });
+    const sub = authClient.onAuthStateChange((s) => {
+      if (mounted) setSession(s);
+    });
+    return () => {
+      mounted = false;
+      sub?.unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (IS_SUPABASE_DIRECT && !session) return;
+    setErrMsg('');
     (async () => {
       try {
         setOverview(await api.getOverview());
@@ -44,7 +69,19 @@ export default function App() {
         setErrMsg(e.message);
       }
     })();
-  }, []);
+  }, [authReady, session]);
+
+  if (!authReady) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: 'var(--text-secondary)' }}>
+        Checking session...
+      </div>
+    );
+  }
+
+  if (IS_SUPABASE_DIRECT && !session) {
+    return <LoginScreen onSignedIn={setSession} />;
+  }
 
   return (
     <div className="app-shell">
@@ -64,12 +101,23 @@ export default function App() {
           </button>
         ))}
 
-        <div style={{ marginTop: 'auto', padding: '12px 10px', borderTop: '1px solid var(--border-subtle)', fontSize: 11.5, color: 'var(--text-secondary)' }}>
+        <div style={{ marginTop: 'auto', padding: '12px 10px', borderTop: '1px solid var(--border-subtle)', fontSize: 11.5, color: 'var(--text-secondary)', display: 'grid', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Cloud size={13} color="#22d3ee" />
-            <span>{IS_SUPABASE_DIRECT ? 'Supabase Cloud Direct' : 'API / Cloud Mode'}</span>
+            <span>{IS_SUPABASE_DIRECT ? 'Supabase Auth Protected' : 'API / Local Mode'}</span>
           </div>
-          <div style={{ marginTop: 4 }}>Zero-laptop execution via GitHub Actions</div>
+          {IS_SUPABASE_DIRECT && session?.user?.email && (
+            <>
+              <div style={{ fontSize: 11, wordBreak: 'break-all' }}>{session.user.email}</div>
+              <button
+                className="btn"
+                style={{ padding: '6px 10px', fontSize: 12 }}
+                onClick={() => authClient.signOut()}
+              >
+                <LogOut size={13} /> Sign Out
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
@@ -83,7 +131,18 @@ export default function App() {
               Global Accounting Industry, Reconciliation Automation, Competitors &amp; Indian Compliance
             </div>
           </div>
-          <span className="badge badge-high">₹0/mo Free-Tier Cloud Stack</span>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="badge badge-high">₹0/mo Free-Tier Cloud Stack</span>
+            {IS_SUPABASE_DIRECT && session && (
+              <button
+                className="btn"
+                style={{ padding: '5px 10px', fontSize: 12 }}
+                onClick={() => authClient.signOut()}
+              >
+                <LogOut size={13} /> Sign Out
+              </button>
+            )}
+          </div>
         </header>
 
         <main className="content-wrap">

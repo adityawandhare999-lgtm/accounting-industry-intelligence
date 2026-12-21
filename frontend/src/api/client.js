@@ -1,5 +1,7 @@
+import { createClient } from '@supabase/supabase-js';
+
 // Dual-mode client:
-// 1) Cloud Static (GitHub Pages -> Supabase PostgREST directly using VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY)
+// 1) Cloud Static (GitHub Pages -> Supabase PostgREST + Auth via @supabase/supabase-js)
 // 2) FastAPI API mode (when VITE_API_BASE_URL is configured or running locally via Vite proxy)
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '');
@@ -8,15 +10,32 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
 export const IS_SUPABASE_DIRECT = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
+export const supabase = IS_SUPABASE_DIRECT
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    })
+  : null;
+
 async function supaFetch(path, options = {}) {
+  let token = '';
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    token = data?.session?.access_token || '';
+  }
   const authHeaders = {
     apikey: SUPABASE_ANON_KEY,
     'Content-Type': 'application/json',
   };
-  // New sb_publishable_ keys must only be sent on `apikey`, while legacy JWT anon keys also use Bearer.
-  if (SUPABASE_ANON_KEY.startsWith('eyJ')) {
+  // Authenticated user session JWT takes precedence; legacy anon JWT fallback only when unauthenticated
+  if (token) {
+    authHeaders.Authorization = `Bearer ${token}`;
+  } else if (SUPABASE_ANON_KEY.startsWith('eyJ')) {
     authHeaders.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
   }
+
   const resp = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
     headers: {
       ...authHeaders,
@@ -69,6 +88,31 @@ function flattenSupabaseArticles(rows = []) {
     };
   });
 }
+
+export const authClient = {
+  async getSession() {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data?.session || null;
+  },
+  onAuthStateChange(callback) {
+    if (!supabase) return { unsubscribe: () => {} };
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      callback(session);
+    });
+    return data.subscription;
+  },
+  async signIn(email, password) {
+    if (!supabase) throw new Error('Supabase Auth not configured');
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    return data.session;
+  },
+  async signOut() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+  },
+};
 
 export const api = {
   async getOverview() {
