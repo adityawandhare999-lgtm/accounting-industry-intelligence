@@ -134,11 +134,13 @@ class CloudJobRunner:
                 new_article_ids.add(article_id)
                 recent_articles.insert(0, {"id": article_id, **cleaned})
 
-        # Analyze newly collected articles; cap external LLM calls at max_analyze,
-        # and run fast deterministic fallback for any remaining unanalyzed articles so none stay at 0/100.
+        # Analyze brand-new articles first; only upgrade up to 5 queued rule-based articles if LLM is active & not in cooldown.
+        provider_name = str(self.config.get("ai_provider") or "gemini").lower()
+        llm_active = provider_name != "rule_based" and not self.analyzer.llm._in_cooldown(provider_name)
         to_analyze = self.repo.get_articles_needing_analysis(
-            include_queued_upgrade=(str(self.config.get("ai_provider") or "gemini") != "rule_based"),
-            limit=max(max_analyze, 150),
+            include_queued_upgrade=llm_active,
+            limit=max(max_analyze, 80),
+            upgrade_limit=5 if llm_active else 0,
         )
         llm_calls_used = 0
         orig_provider = self.config.get("ai_provider")
@@ -146,11 +148,16 @@ class CloudJobRunner:
             for art in to_analyze:
                 if art.get("is_duplicate"):
                     continue
+                is_upgrade = bool(art.get("_is_queued_upgrade"))
+                # Skip upgrading old queued articles if LLM hit cooldown or budget during this run
+                if is_upgrade and (llm_calls_used >= max_analyze or self.analyzer.llm._in_cooldown(provider_name)):
+                    continue
                 if llm_calls_used >= max_analyze and str(orig_provider).lower() != "rule_based":
                     self.config.update({"ai_provider": "rule_based"})
                 analysis = await self.analyzer.analyze_article(art)
                 if analysis.get("analysis_mode") == "llm":
                     llm_calls_used += 1
+                    await asyncio.sleep(1.0)  # Polite pacing for Gemini free-tier RPM
                 stats["articles_analyzed"] += 1
 
                 if art["id"] in new_article_ids:

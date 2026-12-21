@@ -71,6 +71,12 @@ class AccountingIntelligenceAnalyzer:
         self.store = store
         self.llm = ConfigurableLLMClient(config, store)
         self.rule_engine = RuleBasedIntelligenceEngine()
+        self._comp_map_cache: dict[str, int] | None = None
+
+    def _get_comp_map(self) -> dict[str, int]:
+        if self._comp_map_cache is None:
+            self._comp_map_cache = {c["company_name"].lower(): c["id"] for c in self.store.get_competitors()}
+        return self._comp_map_cache
 
     async def analyze_article(self, article: dict[str, Any]) -> dict[str, Any]:
         fallback = self.rule_engine.analyze(article)
@@ -133,7 +139,7 @@ class AccountingIntelligenceAnalyzer:
 
         # Persist Competitor Updates
         if merged.get("competitor_updates"):
-            comp_map = {c["company_name"].lower(): c["id"] for c in self.store.get_competitors()}
+            comp_map = self._get_comp_map()
             for cu in merged["competitor_updates"]:
                 cid = comp_map.get(str(cu.get("company_name", "")).lower())
                 if cid:

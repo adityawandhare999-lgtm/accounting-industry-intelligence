@@ -409,24 +409,40 @@ class SQLiteStore:
             )
             return int(cur.lastrowid), True
 
-    def get_articles_needing_analysis(self, include_queued_upgrade: bool = False, limit: int = 25) -> list[dict[str, Any]]:
+    def get_articles_needing_analysis(
+        self,
+        include_queued_upgrade: bool = False,
+        limit: int = 25,
+        upgrade_limit: int = 5,
+    ) -> list[dict[str, Any]]:
         with self.connection() as conn:
-            if include_queued_upgrade:
-                sql = """
-                    SELECT a.* FROM articles a
-                    LEFT JOIN ai_analysis ai ON ai.article_id = a.id
-                    WHERE a.is_duplicate = 0 AND (ai.id IS NULL OR ai.is_queued_for_llm = 1)
-                    ORDER BY a.collected_at DESC LIMIT ?
+            fresh_rows = conn.execute(
                 """
-            else:
-                sql = """
+                SELECT a.*, 0 AS _is_queued_upgrade FROM articles a
+                LEFT JOIN ai_analysis ai ON ai.article_id = a.id
+                WHERE a.is_duplicate = 0 AND ai.id IS NULL
+                ORDER BY a.collected_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            out = [self._hydrate_article(dict(r)) for r in fresh_rows]
+            for item in out:
+                item["_is_queued_upgrade"] = False
+            if include_queued_upgrade and upgrade_limit > 0:
+                q_rows = conn.execute(
+                    """
                     SELECT a.* FROM articles a
-                    LEFT JOIN ai_analysis ai ON ai.article_id = a.id
-                    WHERE a.is_duplicate = 0 AND ai.id IS NULL
+                    JOIN ai_analysis ai ON ai.article_id = a.id
+                    WHERE a.is_duplicate = 0 AND ai.is_queued_for_llm = 1
                     ORDER BY a.collected_at DESC LIMIT ?
-                """
-            rows = conn.execute(sql, (limit,)).fetchall()
-            return [self._hydrate_article(dict(r)) for r in rows]
+                    """,
+                    (upgrade_limit,),
+                ).fetchall()
+                for r in q_rows:
+                    d = self._hydrate_article(dict(r))
+                    d["_is_queued_upgrade"] = True
+                    out.append(d)
+            return out
 
     def query_articles(
         self,

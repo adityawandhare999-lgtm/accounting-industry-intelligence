@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -52,8 +52,12 @@ class ConfigurableLLMClient:
     def __init__(self, config: RuntimeConfig, store: Any) -> None:
         self.config = config
         self.store = store
+        self._mem_cooldown: dict[str, datetime] = {}
 
     def _in_cooldown(self, provider: str) -> bool:
+        mem_until = self._mem_cooldown.get(provider)
+        if mem_until and datetime.now(timezone.utc) < mem_until:
+            return True
         try:
             states = {s["provider"]: s for s in self.store.get_api_quota_states()}
         except Exception:
@@ -100,6 +104,7 @@ class ConfigurableLLMClient:
             return data, provider, model
         except LLMQuotaOrAuthError as exc:
             safe_err = _redact_secrets(str(exc))
+            self._mem_cooldown[provider] = datetime.now(timezone.utc) + timedelta(minutes=exc.cooldown_minutes)
             logger.warning("LLM provider %s quota/auth limit reached (%s); pausing AI calls for %dm.", provider, safe_err, exc.cooldown_minutes)
             self.store.record_api_usage(provider, success=False, cooldown_minutes=exc.cooldown_minutes, error=safe_err)
             return None

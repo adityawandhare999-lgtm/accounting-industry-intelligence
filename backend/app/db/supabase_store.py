@@ -30,6 +30,7 @@ class SupabaseRestStore:
         # New sb_secret_ keys must be sent on `apikey` only; legacy service_role JWTs also pass Bearer.
         if service_role_key.startswith("eyJ"):
             self.headers["Authorization"] = f"Bearer {service_role_key}"
+        self._client = httpx.Client(timeout=20.0, headers=self.headers)
 
     @retry(
         stop=stop_after_attempt(3),
@@ -47,8 +48,11 @@ class SupabaseRestStore:
         extra_headers: dict[str, str] | None = None,
     ) -> Any:
         headers = {**self.headers, **(extra_headers or {})}
-        with httpx.Client(timeout=20.0, headers=headers) as client:
-            resp = client.request(method, f"{self.base_url}/{table}", params=params, json=json_body)
+        try:
+            resp = self._client.request(method, f"{self.base_url}/{table}", params=params, json=json_body, headers=headers)
+        except httpx.TransportError:
+            self._client = httpx.Client(timeout=20.0, headers=self.headers)
+            raise
         if resp.status_code >= 500:
             resp.raise_for_status()
         if resp.status_code >= 400:
@@ -229,7 +233,12 @@ class SupabaseRestStore:
         )
         return int(inserted[0]["id"]), True
 
-    def get_articles_needing_analysis(self, include_queued_upgrade: bool = False, limit: int = 25) -> list[dict[str, Any]]:
+    def get_articles_needing_analysis(
+        self,
+        include_queued_upgrade: bool = False,
+        limit: int = 25,
+        upgrade_limit: int = 5,
+    ) -> list[dict[str, Any]]:
         rows = (
             self._req(
                 "GET",
@@ -238,23 +247,26 @@ class SupabaseRestStore:
                     "select": "*,ai_analysis(id,is_queued_for_llm)",
                     "is_duplicate": "eq.false",
                     "order": "collected_at.desc",
-                    "limit": str(limit * 3),
+                    "limit": str(max(limit * 3, 220)),
                 },
             )
             or []
         )
-        out = []
+        fresh: list[dict[str, Any]] = []
+        queued: list[dict[str, Any]] = []
         for r in rows:
             ai = r.pop("ai_analysis", None)
             if not ai:
-                out.append(r)
-            elif include_queued_upgrade and isinstance(ai, list) and ai and ai[0].get("is_queued_for_llm"):
-                out.append(r)
-            elif include_queued_upgrade and isinstance(ai, dict) and ai.get("is_queued_for_llm"):
-                out.append(r)
-            if len(out) >= limit:
-                break
-        return out
+                r["_is_queued_upgrade"] = False
+                fresh.append(r)
+            elif include_queued_upgrade:
+                is_q = (isinstance(ai, list) and ai and ai[0].get("is_queued_for_llm")) or (
+                    isinstance(ai, dict) and ai.get("is_queued_for_llm")
+                )
+                if is_q and len(queued) < upgrade_limit:
+                    r["_is_queued_upgrade"] = True
+                    queued.append(r)
+        return [*fresh[:limit], *queued[:upgrade_limit]]
 
     def query_articles(
         self,
