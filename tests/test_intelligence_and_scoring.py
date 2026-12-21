@@ -170,7 +170,7 @@ def test_gemini_uses_header_not_query_param_and_redacts_errors(test_ctx, monkeyp
     assert out is not None
     assert out[0]["summary"] == "OK"
     url, headers, params = seen_requests[0]
-    assert "aiplatform.googleapis.com" in url
+    assert "generativelanguage.googleapis.com" in url
     assert "key=" not in url
     assert params is None
     assert headers.get("x-goog-api-key") == "AQ.FakeVertexExpressKey123456"

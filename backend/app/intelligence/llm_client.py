@@ -109,6 +109,30 @@ class ConfigurableLLMClient:
             self.store.record_api_usage(provider, success=False, error=safe_err)
             return None
 
+    async def _discover_gemini_models(self, client: httpx.AsyncClient) -> list[str]:
+        """Discover active generateContent Flash models available to this API key."""
+        try:
+            resp = await client.get("https://generativelanguage.googleapis.com/v1beta/models")
+            if resp.status_code != 200:
+                return []
+            models = resp.json().get("models") or []
+            flash_candidates: list[str] = []
+            other_candidates: list[str] = []
+            for item in models:
+                methods = item.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                name = str(item.get("name", "")).removeprefix("models/")
+                if not name or "embedding" in name or "tts" in name or "image" in name:
+                    continue
+                if "flash" in name:
+                    flash_candidates.append(name)
+                elif "gemini" in name:
+                    other_candidates.append(name)
+            return [*flash_candidates[:4], *other_candidates[:2]]
+        except Exception:
+            return []
+
     async def _call_gemini(self, api_key: str, model: str, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         # Pass key exclusively in x-goog-api-key header (never in URL query string)
         headers = {
@@ -121,43 +145,53 @@ class ConfigurableLLMClient:
             "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
         }
         models_to_try = [model]
-        for fallback_m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"):
+        for fallback_m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"):
             if fallback_m not in models_to_try:
                 models_to_try.append(fallback_m)
 
-        # Vertex AI Express keys start with "AQ."; AI Studio Developer keys use generativelanguage.googleapis.com
-        endpoints = (
-            [
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/{m}:generateContent",
-                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-            ]
-            if api_key.startswith("AQ.")
-            else [
-                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/{m}:generateContent",
-            ]
-        )
+        # Always try Google AI Studio (generativelanguage.googleapis.com) first (even for AQ. keys)
+        endpoints = [
+            "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/{m}:generateContent",
+        ]
 
         last_err: Exception | None = None
         async with httpx.AsyncClient(timeout=35.0, headers=headers) as client:
-            for ep_template in endpoints:
-                for m_name in models_to_try:
+            for ep_idx, ep_template in enumerate(endpoints):
+                discovered_added = False
+                idx = 0
+                while idx < len(models_to_try):
+                    m_name = models_to_try[idx]
+                    idx += 1
                     url = ep_template.format(m=m_name)
                     resp = await client.post(url, json=payload)
-                    if resp.status_code in (401, 403, 429):
-                        cooldown = 60 if resp.status_code in (401, 403) else 30
+                    if resp.status_code == 429:
                         raise LLMQuotaOrAuthError(
-                            f"Gemini HTTP {resp.status_code}: {_redact_secrets(resp.text[:200])}",
-                            cooldown_minutes=cooldown,
+                            f"Gemini HTTP 429: {_redact_secrets(resp.text[:200])}",
+                            cooldown_minutes=30,
                         )
+                    if resp.status_code in (401, 403):
+                        last_err = LLMQuotaOrAuthError(
+                            f"Gemini HTTP {resp.status_code}: {_redact_secrets(resp.text[:200])}",
+                            cooldown_minutes=60,
+                        )
+                        # Break inner model loop to try alternate endpoint (e.g. AI Studio vs Vertex)
+                        break
                     if resp.status_code == 404:
                         last_err = RuntimeError(f"Gemini HTTP 404 for {url}")
+                        if ep_idx == 0 and not discovered_added:
+                            discovered_added = True
+                            for dm in await self._discover_gemini_models(client):
+                                if dm not in models_to_try:
+                                    models_to_try.append(dm)
                         continue
                     resp.raise_for_status()
                     body = resp.json()
                     text = body["candidates"][0]["content"]["parts"][0]["text"]
                     return _extract_json(text)
 
+        if isinstance(last_err, LLMQuotaOrAuthError):
+            raise last_err
         raise last_err or RuntimeError("No accessible Gemini model endpoint succeeded.")
 
     async def _call_openai_compat(
