@@ -21,6 +21,16 @@ class LLMQuotaOrAuthError(Exception):
         self.cooldown_minutes = cooldown_minutes
 
 
+def _redact_secrets(text: str) -> str:
+    """Scrub API keys, query tokens, and bearer tokens from any error strings before DB/log persistence."""
+    if not text:
+        return ""
+    scrubbed = re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1REDACTED", text, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"(Bearer\s+)[A-Za-z0-9._-]+", r"\1REDACTED", scrubbed, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"\b(AQ\.[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|sb_secret_[A-Za-z0-9_-]+)\b", "REDACTED_KEY", scrubbed)
+    return scrubbed
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     cleaned = (text or "").strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
@@ -89,30 +99,66 @@ class ConfigurableLLMClient:
             self.store.record_api_usage(provider, success=True)
             return data, provider, model
         except LLMQuotaOrAuthError as exc:
-            logger.warning("LLM provider %s quota/auth limit reached (%s); pausing AI calls for %dm.", provider, exc, exc.cooldown_minutes)
-            self.store.record_api_usage(provider, success=False, cooldown_minutes=exc.cooldown_minutes, error=str(exc))
+            safe_err = _redact_secrets(str(exc))
+            logger.warning("LLM provider %s quota/auth limit reached (%s); pausing AI calls for %dm.", provider, safe_err, exc.cooldown_minutes)
+            self.store.record_api_usage(provider, success=False, cooldown_minutes=exc.cooldown_minutes, error=safe_err)
             return None
         except Exception as exc:
-            logger.warning("LLM call failed (%s): %s", provider, exc)
-            self.store.record_api_usage(provider, success=False, error=str(exc))
+            safe_err = _redact_secrets(str(exc))
+            logger.warning("LLM call failed (%s): %s", provider, safe_err)
+            self.store.record_api_usage(provider, success=False, error=safe_err)
             return None
 
     async def _call_gemini(self, api_key: str, model: str, system_prompt: str, user_prompt: str) -> dict[str, Any]:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        # Pass key exclusively in x-goog-api-key header (never in URL query string)
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
         payload = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
         }
-        async with httpx.AsyncClient(timeout=35.0) as client:
-            resp = await client.post(url, params={"key": api_key}, json=payload)
-        if resp.status_code in (401, 403, 429):
-            cooldown = 60 if resp.status_code in (401, 403) else 30
-            raise LLMQuotaOrAuthError(f"Gemini HTTP {resp.status_code}: {resp.text[:200]}", cooldown_minutes=cooldown)
-        resp.raise_for_status()
-        body = resp.json()
-        text = body["candidates"][0]["content"]["parts"][0]["text"]
-        return _extract_json(text)
+        models_to_try = [model]
+        for fallback_m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"):
+            if fallback_m not in models_to_try:
+                models_to_try.append(fallback_m)
+
+        # Vertex AI Express keys start with "AQ."; AI Studio Developer keys use generativelanguage.googleapis.com
+        endpoints = (
+            [
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/{m}:generateContent",
+                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+            ]
+            if api_key.startswith("AQ.")
+            else [
+                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/{m}:generateContent",
+            ]
+        )
+
+        last_err: Exception | None = None
+        async with httpx.AsyncClient(timeout=35.0, headers=headers) as client:
+            for ep_template in endpoints:
+                for m_name in models_to_try:
+                    url = ep_template.format(m=m_name)
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code in (401, 403, 429):
+                        cooldown = 60 if resp.status_code in (401, 403) else 30
+                        raise LLMQuotaOrAuthError(
+                            f"Gemini HTTP {resp.status_code}: {_redact_secrets(resp.text[:200])}",
+                            cooldown_minutes=cooldown,
+                        )
+                    if resp.status_code == 404:
+                        last_err = RuntimeError(f"Gemini HTTP 404 for {url}")
+                        continue
+                    resp.raise_for_status()
+                    body = resp.json()
+                    text = body["candidates"][0]["content"]["parts"][0]["text"]
+                    return _extract_json(text)
+
+        raise last_err or RuntimeError("No accessible Gemini model endpoint succeeded.")
 
     async def _call_openai_compat(
         self,

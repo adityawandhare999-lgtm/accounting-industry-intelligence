@@ -125,6 +125,57 @@ def test_gemini_quota_exhaustion_falls_back_without_paid_switch(test_ctx, monkey
     assert quotas["gemini"]["quota_exhausted_until"] is not None
 
 
+def test_gemini_uses_header_not_query_param_and_redacts_errors(test_ctx, monkeypatch):
+    import httpx
+    config = test_ctx["config"]
+    repo = test_ctx["repo"]
+    config.base.gemini_api_key = "AQ.FakeVertexExpressKey123456"
+    config.update({"ai_provider": "gemini"})
+    client = ConfigurableLLMClient(config, repo.store)
+
+    seen_requests = []
+
+    class FakeResp:
+        def __init__(self, status_code, data=None, text=""):
+            self.status_code = status_code
+            self._data = data or {}
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("err", request=None, response=self)
+
+        def json(self):
+            return self._data
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            self.headers = kwargs.get("headers") or {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, params=None):
+            seen_requests.append((url, self.headers, params))
+            return FakeResp(
+                200,
+                data={"candidates": [{"content": {"parts": [{"text": '{"summary": "OK"}'}]}}]},
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    out = asyncio.run(client.generate_json("sys", "usr"))
+    assert out is not None
+    assert out[0]["summary"] == "OK"
+    url, headers, params = seen_requests[0]
+    assert "aiplatform.googleapis.com" in url
+    assert "key=" not in url
+    assert params is None
+    assert headers.get("x-goog-api-key") == "AQ.FakeVertexExpressKey123456"
+
+
 def test_100_point_scoring_rubric():
     res = compute_importance_score(
         {

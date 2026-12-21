@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -632,11 +633,13 @@ class SupabaseRestStore:
         if not success:
             fail += 1
         until = (now_dt + timedelta(minutes=cooldown_minutes)).isoformat() if cooldown_minutes else None
+        safe_error = re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1REDACTED", error, flags=re.IGNORECASE)
+        safe_error = re.sub(r"\b(AQ\.[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|sb_secret_[A-Za-z0-9_-]+)\b", "REDACTED_KEY", safe_error)
         payload: dict[str, Any] = {
             "provider": provider,
             "requests_today": req,
             "failures_today": fail,
-            "last_error": error[:400],
+            "last_error": safe_error[:400],
             "updated_at": now,
             "quota_exhausted_until": until if cooldown_minutes else (None if success else (existing[0].get("quota_exhausted_until") if existing else None)),
         }
