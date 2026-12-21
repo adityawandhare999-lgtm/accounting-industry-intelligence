@@ -2,8 +2,8 @@ name: "Workflow B: Competitor Monitoring (08:00 & 20:00 IST)"
 
 on:
   schedule:
-    # 02:30 UTC = 08:00 IST | 14:30 UTC = 20:00 IST
-    - cron: '30 2,14 * * *'
+    # 02:17 UTC = 07:47 IST | 14:17 UTC = 19:47 IST (off-peak minute)
+    - cron: '17 2,14 * * *'
   workflow_dispatch: {}
 
 jobs:

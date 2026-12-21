@@ -1,9 +1,9 @@
-name: "Workflow E: Weekly Intelligence Report (Sunday 20:30 IST)"
+name: "Workflow E: Weekly Intelligence Report (Sunday 20:49 IST)"
 
 on:
   schedule:
-    # 15:00 UTC Sunday = 20:30 IST Sunday
-    - cron: '0 15 * * 0'
+    # 15:19 UTC Sunday = 20:49 IST Sunday (off-peak minute)
+    - cron: '19 15 * * 0'
   workflow_dispatch: {}
 
 jobs:

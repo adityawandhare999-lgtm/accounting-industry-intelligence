@@ -1,9 +1,9 @@
-name: "Workflow D: Daily Intelligence Report (20:00 IST)"
+name: "Workflow D: Daily Intelligence Report (19:52 IST)"
 
 on:
   schedule:
-    # 14:30 UTC = 20:00 IST daily
-    - cron: '30 14 * * *'
+    # 14:22 UTC = 19:52 IST daily (off-peak minute to avoid 14:30 UTC spike)
+    - cron: '22 14 * * *'
   workflow_dispatch: {}
 
 jobs:
