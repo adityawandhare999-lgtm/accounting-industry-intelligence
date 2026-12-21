@@ -10,7 +10,7 @@ This platform is engineered to run at **₹0/month** with **zero local always-on
 |---|---|---:|---|
 | **GitHub Actions** (Public Repo) | **Unlimited** standard Ubuntu runner minutes | **₹0** | Incremental polling intervals (`30m` / `180m` / `360m`) prevent redundant fetches |
 | **GitHub Actions** (Private Repo) | **2,000 minutes/month** | **₹0** | See cron tuning guidance below to stay under 2,000 min/month |
-| **GitHub Pages** | 100 GB bandwidth/month, static hosting | **₹0** | Serves compiled Vite SPA statically |
+| **GitHub Pages** | 100 GB bandwidth/month, static hosting (**Public repo required on GitHub Free personal accounts**) | **₹0** | Serves compiled Vite SPA statically |
 | **Supabase Free Tier** | 500 MB PostgreSQL, 5 GB egress, unlimited API requests | **₹0** | Deduplication keeps row growth lean; 2 projects free |
 | **Google Gemini API** (Free Tier) | Free RPM/RPD quota (`gemini-2.5-flash`) | **₹0** | **Never switches to a paid model/API**; enters 30m cooldown on HTTP 429 & uses deterministic rule fallback |
 | **ntfy.sh** | Free Android push notifications | **₹0** | Only Critical (`>=80`) and Important (`>=60`) + Daily/Weekly reports trigger pushes |
